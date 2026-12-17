@@ -790,6 +790,13 @@ class SubagentBatchRepository:
                     ).scalars()
                 )
                 expires_at = now + timedelta(seconds=lease_seconds)
+                claimable_batch = runnable_batch
+                if session.get_bind().dialect.name == "sqlite":
+                    # A peer can lease a different queued item after the count.
+                    # Recheck the shared slot in the same write that takes it.
+                    occupied = aliased(SubagentBatchItemRow)
+                    used = select(func.count()).where(occupied.batch_id == batch.id, occupied.status.in_(("leased", "running")))
+                    claimable_batch = runnable_batch.where(used.scalar_subquery() < batch.max_running_items)
                 batch_claimed = False
                 for item in runnable:
                     # SQLite's SELECT FOR UPDATE is unlocked: only a successful
@@ -801,7 +808,7 @@ class SubagentBatchRepository:
                             SubagentBatchItemRow.status == "queued",
                             self._dependencies_ready(),
                             SubagentBatchItemRow.cancel_requested_at.is_(None),
-                            SubagentBatchItemRow.batch_id.in_(runnable_batch),
+                            SubagentBatchItemRow.batch_id.in_(claimable_batch),
                             _due(now),
                         )
                         .values(status="leased", attempt=SubagentBatchItemRow.attempt + 1, lease_owner=lease_owner, lease_expires_at=expires_at, started_at=now, updated_at=now, error=None, not_before=None)

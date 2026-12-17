@@ -1187,6 +1187,44 @@ async def test_due_retries_share_the_live_window(batch_repository) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("running", [False, True], ids=["leased", "running"])
+async def test_sqlite_rechecks_running_limit_when_claiming_queued_items(tmp_path, monkeypatch, running) -> None:
+    repo = await _repo(tmp_path)
+    await _create(repo, count=3, max_live=3, max_running=1)
+    now = datetime.now(UTC)
+    (first,) = await _claim_one(repo, now)
+    await _finalize(repo, first["id"], "worker-1", succeeded=True, token_usage=None, at=now)
+
+    # Two items are already queued. Let a peer take the only slot between
+    # the running count and the selection of the next queued item.
+    stale = SubagentBatchRepository(repo._sf)
+    read_counts = stale._counts
+    reads = 0
+    winner = []
+
+    async def claim_after_count(session, batch_id):
+        nonlocal reads
+        counts = await read_counts(session, batch_id)
+        reads += 1
+        if reads == 2:
+            assert counts["queued"] == 2
+            winner.extend(await _claim_one(repo, now, owner="worker-2"))
+            if running:
+                assert await repo.mark_item_running(winner[0]["id"], lease_owner="worker-2", now=now)
+        return counts
+
+    monkeypatch.setattr(stale, "_counts", claim_after_count)
+    assert await _claim_one(stale, now) == []
+    assert len(winner) == 1
+    rows = await repo.list_items("batch-1", user_id="user-1")
+    assert rows[1]["status"] == ("running" if running else "leased")
+    assert (rows[2]["status"], rows[2]["attempt"]) == ("queued", 0)
+
+    await _finalize(repo, winner[0]["id"], "worker-2", succeeded=True, token_usage=None, at=now)
+    assert [item["id"] for item in await _claim_one(stale, now)] == [rows[2]["id"]]
+
+
+@pytest.mark.asyncio
 async def test_sqlite_rechecks_capacity_if_another_worker_promotes_a_retry(tmp_path, monkeypatch) -> None:
     repo = await _repo(tmp_path)
     await _create(repo, count=2, max_live=1, max_running=1)
