@@ -29,7 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
@@ -50,6 +50,9 @@ jobs:
           grep -F "assert [] == ['b']" "$RUNNER_TEMP/base.log"
       - name: Verify the fix with PostgreSQL and SQLite
         run: |
+          set -euo pipefail
+          .venv/bin/python -m pytest -v tests/test_batch_dependencies.py::test_claim_leaves_unvisited_batches_available_to_another_worker | tee "$RUNNER_TEMP/fixed.log"
+          grep -F '1 passed' "$RUNNER_TEMP/fixed.log"
           .venv/bin/python -m pytest -v tests/test_batch_dependencies.py tests/test_subagent_batch_repository.py tests/test_batch_continuation.py
       - name: Check formatting and lint
         run: |
